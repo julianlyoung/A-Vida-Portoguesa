@@ -9,8 +9,8 @@ export const GAME_HEIGHT = 1080;
 export const TILE_SIZE = 100;
 export const TILE_GAP = 16;
 export const BOARD_OFFSET_X = 60;
-export const BOARD_OFFSET_Y = 50;
-export const HUD_HEIGHT = 200;
+export const BOARD_OFFSET_Y = 72;
+export const HUD_HEIGHT = 140;
 
 // Font sizes
 export const FONTS = {

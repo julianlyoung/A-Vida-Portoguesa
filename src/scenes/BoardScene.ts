@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import {
   COLORS, TILE_COLORS, PLAYER_COLORS, ACT_NAMES, HOUSING_DATA, ITEMS,
   GameConfig, PlayerState, Tile, TileType, ActNumber, SkillCategory,
-  ItemType, SabotageCardType, Region, HousingLevel, LanguageLevel,
+  ItemType, ItemData, SabotageCardType, Region, HousingLevel, LanguageLevel,
 } from '@/types';
 import { boardData } from '@/data/board';
 import { challenges } from '@/data/challenges';
@@ -16,12 +16,15 @@ import { MilestoneTracker } from '@/systems/MilestoneTracker';
 import { InventoryManager } from '@/systems/InventoryManager';
 import { SABOTAGE_CARDS } from '@/types';
 import {
+  GAME_WIDTH, GAME_HEIGHT,
   TILE_SIZE, TILE_GAP, BOARD_OFFSET_X, BOARD_OFFSET_Y, HUD_HEIGHT,
-  FONTS, FONT_TITLE, FONT_BODY, MINIMAP, TOKEN, UI_COLORS, TILE_EMOJIS,
+  FONTS, FONT_TITLE, FONT_BODY, MINIMAP, TOKEN, UI_COLORS,
   REGION_EMOJIS, CARD,
 } from '@/ui/theme';
 import { createButton } from '@/ui/button';
 import { drawCard } from '@/ui/card';
+import { drawTileIcon } from '@/ui/tileIcons';
+import { SoundManager } from '@/systems/SoundManager';
 
 export class BoardScene extends Phaser.Scene {
   // Managers
@@ -33,6 +36,7 @@ export class BoardScene extends Phaser.Scene {
   private streakTracker!: StreakTracker;
   private milestoneTracker!: MilestoneTracker;
   private inventoryManager!: InventoryManager;
+  private soundManager!: SoundManager;
 
   // UI
   private tileGraphics: Map<number, Phaser.GameObjects.Container> = new Map();
@@ -41,7 +45,8 @@ export class BoardScene extends Phaser.Scene {
   private hudContainer!: Phaser.GameObjects.Container;
   private messageText!: Phaser.GameObjects.Text;
   private rollButtonContainer!: Phaser.GameObjects.Container;
-  private diceText!: Phaser.GameObjects.Text;
+  private diceSprite!: Phaser.GameObjects.Image;
+  private controlsPanel!: Phaser.GameObjects.Container;
   private currentPlayerText!: Phaser.GameObjects.Text;
   private boardContainer!: Phaser.GameObjects.Container;
   private overlayContainer!: Phaser.GameObjects.Container;
@@ -77,6 +82,7 @@ export class BoardScene extends Phaser.Scene {
     this.streakTracker = new StreakTracker(this.gameConfig.playerCount);
     this.milestoneTracker = new MilestoneTracker();
     this.inventoryManager = new InventoryManager();
+    this.soundManager = new SoundManager(this);
 
     // Create players
     for (let i = 0; i < this.gameConfig.playerCount; i++) {
@@ -122,12 +128,14 @@ export class BoardScene extends Phaser.Scene {
     this.uiCamera.setBackgroundColor('rgba(0,0,0,0)');
     this.uiCamera.ignore(this.boardContainer);
     this.cameras.main.ignore(this.hudContainer);
+    this.cameras.main.ignore(this.controlsPanel);
     this.cameras.main.ignore(this.minimapContainer);
     this.cameras.main.ignore(this.overlayContainer);
 
     // Start first turn
     this.updateHUD();
     this.showMessage(`${this.getCurrentPlayerName()}'s turn! Click "Roll Dice" to begin.`);
+    this.pulseRollButton();
 
     const startTile = this.boardManager.getTile(0);
     this.cameras.main.setZoom(2.0);
@@ -169,14 +177,10 @@ export class BoardScene extends Phaser.Scene {
       }).setOrigin(0.5);
       container.add(numText);
 
-      // Emoji icon
-      const emoji = TILE_EMOJIS[tile.type] || '\u{2753}';
-      const iconText = this.add.text(0, 2, emoji, {
-        fontSize: FONTS.tileIcon,
-        color: '#fff',
-        fontFamily: FONT_BODY,
-      }).setOrigin(0.5);
-      container.add(iconText);
+      // Procedural vector icon
+      const icon = drawTileIcon(this, tile.type, 22);
+      icon.setPosition(0, 2);
+      container.add(icon);
 
       // Tile name (truncated at 14 chars)
       const displayName = tile.name.length > 14 ? tile.name.substring(0, 13) + '\u2026' : tile.name;
@@ -216,16 +220,34 @@ export class BoardScene extends Phaser.Scene {
           const nx = BOARD_OFFSET_X + nextTile.x * (TILE_SIZE + TILE_GAP);
           const ny = BOARD_OFFSET_Y + nextTile.y * (TILE_SIZE + TILE_GAP);
           const line = this.add.graphics();
-          line.lineStyle(2, COLORS.gold, 0.3);
+          const isBranch = tile.type === 'branch';
+          line.lineStyle(isBranch ? 3.5 : 3, COLORS.gold, isBranch ? 0.6 : 0.45);
           line.lineBetween(x, y, nx, ny);
+          // Directional dot at 70% along the line
+          const dotX = x + (nx - x) * 0.7;
+          const dotY = y + (ny - y) * 0.7;
+          line.fillStyle(COLORS.gold, isBranch ? 0.7 : 0.5);
+          line.fillCircle(dotX, dotY, isBranch ? 4 : 3);
           this.boardContainer.add(line);
           this.boardContainer.sendToBack(line);
         }
       }
 
+      // Make branch tiles visually distinct
+      if (tile.type === 'branch') {
+        const branchGlow = this.add.graphics();
+        branchGlow.lineStyle(3, 0xFFD700, 0.6);
+        branchGlow.strokeRoundedRect(-TILE_SIZE / 2 - 4, -TILE_SIZE / 2 - 4, TILE_SIZE + 8, TILE_SIZE + 8, 12);
+        container.add(branchGlow);
+        container.sendToBack(branchGlow);
+        container.sendToBack(shadow);
+      }
+
       this.tileGraphics.set(tile.id, container);
     }
   }
+
+  private static readonly PIECE_KEYS = ['red', 'blue', 'green', 'yellow', 'purple', 'orange'];
 
   private createPlayerTokens(): void {
     const players = this.playerManager.getAllPlayers();
@@ -240,15 +262,19 @@ export class BoardScene extends Phaser.Scene {
       const tokenContainer = this.add.container(x + offsetX, y + offsetY);
       tokenContainer.setDepth(10);
 
-      const circle = this.add.circle(0, 0, TOKEN.radius, player.color, 1);
-      circle.setStrokeStyle(TOKEN.strokeWidth, 0xFFFFFF, 0.9);
-      tokenContainer.add(circle);
+      // Kenney meeple sprite
+      const pieceKey = `piece-${BoardScene.PIECE_KEYS[player.id] || 'red'}`;
+      const meeple = this.add.image(0, -4, pieceKey).setScale(0.6);
+      tokenContainer.add(meeple);
 
-      const numLabel = this.add.text(0, 0, String(player.id + 1), {
+      // Player number below meeple
+      const numLabel = this.add.text(0, 18, String(player.id + 1), {
         fontSize: FONTS.tokenNumber,
         color: '#fff',
         fontFamily: FONT_BODY,
         fontStyle: 'bold',
+        stroke: '#000',
+        strokeThickness: 2,
       }).setOrigin(0.5);
       tokenContainer.add(numLabel);
 
@@ -291,71 +317,134 @@ export class BoardScene extends Phaser.Scene {
     const hudBg = this.add.graphics();
     hudBg.fillStyle(0x1a0a00, 0.95);
     hudBg.fillRect(0, 0, width, HUD_HEIGHT);
+    // Azulejo strip at top
+    for (let x = 0; x < width; x += 14) {
+      const isBlue = Math.floor(x / 14) % 2 === 0;
+      hudBg.fillStyle(isBlue ? UI_COLORS.azulejoBlue : UI_COLORS.azulejoWhite, 0.5);
+      hudBg.fillRect(x, 0, 14, 5);
+    }
     hudBg.lineStyle(2, COLORS.gold, 0.7);
     hudBg.lineBetween(0, HUD_HEIGHT, width, HUD_HEIGHT);
     this.hudContainer.add(hudBg);
 
-    // Current player name
-    this.currentPlayerText = this.add.text(25, 15, '', {
-      fontSize: FONTS.hudPlayerName,
+    // === LEFT ZONE: Player color badge + name ===
+    const playerBadge = this.add.circle(30, 35, 12, 0xffffff);
+    playerBadge.setName('playerBadge');
+    this.hudContainer.add(playerBadge);
+
+    this.currentPlayerText = this.add.text(52, 18, '', {
+      fontSize: '32px',
       color: '#c4a35a',
       fontFamily: FONT_TITLE,
       fontStyle: 'bold',
-    });
+    }).setOrigin(0, 0);
     this.hudContainer.add(this.currentPlayerText);
 
-    // Message area
-    this.messageText = this.add.text(25, 50, '', {
-      fontSize: FONTS.hudMessage,
+    // === CENTER ZONE: Message ===
+    this.messageText = this.add.text(width / 2, 70, '', {
+      fontSize: '22px',
       color: '#fff8ee',
       fontFamily: FONT_BODY,
-      wordWrap: { width: width - 400 },
-    });
+      wordWrap: { width: 800 },
+      align: 'center',
+    }).setOrigin(0.5, 0);
     this.hudContainer.add(this.messageText);
 
-    // Player stats
-    const statsText = this.add.text(25, 95, '', {
-      fontSize: FONTS.hudStats,
+    // === RIGHT ZONE: Stats grid ===
+    const statsText = this.add.text(width - 30, 15, '', {
+      fontSize: '18px',
       color: '#ccc',
       fontFamily: FONT_BODY,
-    });
+      align: 'right',
+    }).setOrigin(1, 0);
     statsText.setName('statsText');
     this.hudContainer.add(statsText);
 
-    // Dice area
-    this.diceText = this.add.text(width - 160, 30, '', {
-      fontSize: FONTS.dice,
-      color: '#c4a35a',
-      fontFamily: FONT_TITLE,
-      fontStyle: 'bold',
-    }).setOrigin(0.5);
-    this.hudContainer.add(this.diceText);
+    const skillsText = this.add.text(width - 30, 42, '', {
+      fontSize: '16px',
+      color: '#ccc',
+      fontFamily: FONT_BODY,
+      align: 'right',
+    }).setOrigin(1, 0);
+    skillsText.setName('skillsText');
+    this.hudContainer.add(skillsText);
 
-    // Roll button
+    // === BOTTOM: Player progress bar ===
+    const progressGfx = this.add.graphics();
+    progressGfx.setName('progressBar');
+    this.hudContainer.add(progressGfx);
+
+    // ---- Controls panel (bottom-center floating overlay) ----
+    this.createControlsPanel();
+  }
+
+  private createControlsPanel(): void {
+    const width = 1920;
+    const height = 1080;
+    const panelW = 600;
+    const panelH = 80;
+    const panelX = width / 2;
+    const panelY = height - panelH / 2 - 20;
+
+    this.controlsPanel = this.add.container(panelX, panelY).setScrollFactor(0).setDepth(110);
+
+    // Rounded background with higher opacity
+    const panelBg = this.add.graphics();
+    panelBg.fillStyle(0x1a0a00, 0.85);
+    panelBg.fillRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 16);
+    panelBg.lineStyle(1.5, COLORS.gold, 0.4);
+    panelBg.strokeRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 16);
+    this.controlsPanel.add(panelBg);
+
+    // LEFT: Dice image (shows static face when idle, animates on roll)
+    this.diceSprite = this.add.image(-220, 0, 'die1')
+      .setScale(0.7)
+      .setOrigin(0.5);
+    this.controlsPanel.add(this.diceSprite);
+
+    // CENTER: Roll Dice button — large and prominent
     this.rollButtonContainer = createButton({
-      scene: this, x: width - 160, y: 100, width: 160, height: 46,
-      label: 'Roll Dice', fontSize: FONTS.button, fontFamily: FONT_BODY,
+      scene: this, x: 0, y: 0, width: 200, height: 54,
+      label: 'Roll Dice', fontSize: '22px', fontFamily: FONT_BODY,
+      color: UI_COLORS.terracotta, hoverColor: UI_COLORS.terracottaHover,
       onClick: () => this.onRollDice(),
-    }).setScrollFactor(0).setDepth(100);
-    this.hudContainer.add(this.rollButtonContainer);
+    });
+    this.controlsPanel.add(this.rollButtonContainer);
 
-    // Items button
+    // RIGHT: Items + Stats buttons
     const itemsBtn = createButton({
-      scene: this, x: width - 270, y: 160, width: 100, height: 34,
-      label: 'Items', fontSize: FONTS.buttonSmall, fontFamily: FONT_BODY,
+      scene: this, x: 170, y: -14, width: 100, height: 36,
+      label: 'Items', fontSize: '15px', fontFamily: FONT_BODY,
       color: UI_COLORS.buttonSuccess, hoverColor: UI_COLORS.buttonSuccessHover,
       onClick: () => this.showInventory(),
-    }).setScrollFactor(0).setDepth(100);
-    this.hudContainer.add(itemsBtn);
+    });
+    this.controlsPanel.add(itemsBtn);
 
-    // Stats button
     const dashBtn = createButton({
-      scene: this, x: width - 150, y: 160, width: 100, height: 34,
-      label: 'Stats', fontSize: FONTS.buttonSmall, fontFamily: FONT_BODY,
+      scene: this, x: 170, y: 22, width: 100, height: 36,
+      label: 'Stats', fontSize: '15px', fontFamily: FONT_BODY,
       color: 0x6B46C1, hoverColor: 0x7C5CD1,
       onClick: () => this.showDashboard(),
-    }).setScrollFactor(0).setDepth(100);
-    this.hudContainer.add(dashBtn);
+    });
+    this.controlsPanel.add(dashBtn);
+  }
+
+  private pulseRollButton(): void {
+    if (this.rollButtonContainer.visible) {
+      this.tweens.add({
+        targets: this.rollButtonContainer,
+        scaleX: 1.05, scaleY: 1.05,
+        duration: 600,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+    }
+  }
+
+  private stopRollButtonPulse(): void {
+    this.tweens.killTweensOf(this.rollButtonContainer);
+    this.rollButtonContainer.setScale(1);
   }
 
   private updateHUD(): void {
@@ -363,20 +452,57 @@ export class BoardScene extends Phaser.Scene {
     const player = this.playerManager.getPlayer(currentId);
     const act = ACT_NAMES[player.currentAct];
 
-    this.currentPlayerText.setText(`${player.name} \u2014 Act ${player.currentAct}: ${act.pt}`);
-    this.currentPlayerText.setColor('#' + player.color.toString(16).padStart(6, '0'));
+    // Left zone: badge + name
+    const badge = this.hudContainer.getByName('playerBadge') as Phaser.GameObjects.Arc;
+    if (badge) badge.setFillStyle(player.color);
+    this.currentPlayerText.setText(`${player.name}  \u2014  Act ${player.currentAct}: ${act.pt}`);
+    this.currentPlayerText.setColor('#c4a35a');
 
+    // Right zone: stats
     const statsObj = this.hudContainer.getByName('statsText') as Phaser.GameObjects.Text;
     if (statsObj) {
       const h = HOUSING_DATA[player.housing];
       const jobStr = player.job ? `${player.job.name} (+\u20AC${player.job.income}/rd)` : 'Unemployed';
       const streak = this.streakTracker.getStreak(currentId);
-      const streakStr = streak >= 3 ? ` | Streak: ${streak}x` : '';
-      statsObj.setText(
-        `\u20AC${player.euros} | ${h.name} | ${jobStr} | ` +
-        `Vocab:${player.skills.vocabulario} Gram:${player.skills.gramatica} Leit:${player.skills.leitura} Cult:${player.skills.cultura}` +
-        ` | Milestones: ${player.milestones.length}/3${streakStr}`
+      const streakStr = streak >= 3 ? `  Streak: ${streak}x` : '';
+      statsObj.setText(`\u20AC${player.euros}  |  ${h.name}  |  ${jobStr}${streakStr}`);
+    }
+
+    const skillsObj = this.hudContainer.getByName('skillsText') as Phaser.GameObjects.Text;
+    if (skillsObj) {
+      skillsObj.setText(
+        `V:${player.skills.vocabulario}  G:${player.skills.gramatica}  L:${player.skills.leitura}  C:${player.skills.cultura}  |  Milestones: ${player.milestones.length}/3`
       );
+    }
+
+    // Bottom: progress bar
+    this.updateProgressBar();
+  }
+
+  private updateProgressBar(): void {
+    const gfx = this.hudContainer.getByName('progressBar') as Phaser.GameObjects.Graphics;
+    if (!gfx) return;
+    gfx.clear();
+
+    const barX = 40;
+    const barY = HUD_HEIGHT - 18;
+    const barW = 1840;
+    const barH = 8;
+    const totalTiles = 80;
+
+    // Track background
+    gfx.fillStyle(0x333333, 0.5);
+    gfx.fillRoundedRect(barX, barY, barW, barH, 4);
+
+    // Player markers
+    const players = this.playerManager.getAllPlayers();
+    for (const p of players) {
+      const progress = Math.min(p.position / totalTiles, 1);
+      const markerX = barX + progress * barW;
+      gfx.fillStyle(p.color, 1);
+      gfx.fillCircle(markerX, barY + barH / 2, 6);
+      gfx.lineStyle(1.5, 0xffffff, 0.8);
+      gfx.strokeCircle(markerX, barY + barH / 2, 6);
     }
   }
 
@@ -419,6 +545,7 @@ export class BoardScene extends Phaser.Scene {
   private async onRollDice(): Promise<void> {
     if (this.isProcessingTurn) return;
     this.isProcessingTurn = true;
+    this.stopRollButtonPulse();
     this.rollButtonContainer.setVisible(false);
 
     const currentId = this.turnManager.getCurrentPlayerId();
@@ -436,6 +563,7 @@ export class BoardScene extends Phaser.Scene {
     const roll = hasPasse ? this.turnManager.rollDoubleDice() : this.turnManager.rollDice();
 
     // Animated dice roll — cycle through random numbers
+    this.soundManager.play('dice-roll', { volume: 0.6 });
     await this.animateDiceRoll(roll);
     this.showMessage(`${player.name} rolled a ${roll}!${hasPasse ? ' (Passe: best of 2)' : ''}`);
 
@@ -475,6 +603,7 @@ export class BoardScene extends Phaser.Scene {
 
     // Zoom in close during movement
     this.cameras.main.zoomTo(2.2, 400, 'Sine.easeInOut');
+    this.soundManager.play('token-move', { volume: 0.5 });
 
     this.tweens.add({
       targets: token,
@@ -529,20 +658,25 @@ export class BoardScene extends Phaser.Scene {
         await this.handleChallenge(playerId, tile.level);
         break;
       case 'vida':
+        this.soundManager.play('life-event', { volume: 0.6 });
         await this.handleLifeEvent(playerId);
         break;
       case 'mercado':
+        this.soundManager.play('shop-open', { volume: 0.5 });
         await this.handleMarket(playerId);
         break;
       case 'armadilha':
+        this.soundManager.play('trap-warning', { volume: 0.7 });
         await this.handleTrap(playerId, tile.level);
         break;
       case 'encontro':
+        this.soundManager.play('duel-start', { volume: 0.6 });
         await this.handleEncounter(playerId, tile.level);
         break;
       case 'descanso': {
         // Cozy rest — warm flash
         this.flashOverlay(0xD69E2E, 0.1, 600);
+        this.soundManager.play('rest-cafe', { volume: 0.3 });
         const token = this.playerTokens.get(playerId);
         if (token) {
           // Gentle float animation
@@ -556,6 +690,7 @@ export class BoardScene extends Phaser.Scene {
         }
         this.showMessage(`${player.name} rests. Review your stats and prepare for the next challenge.`);
         await this.delay(2000);
+        this.sound.stopByKey('rest-cafe');
         break;
       }
       case 'atalho':
@@ -563,6 +698,7 @@ export class BoardScene extends Phaser.Scene {
         break;
       case 'start':
       case 'checkpoint':
+        this.soundManager.play('checkpoint-fanfare', { volume: 0.5 });
         this.showMessage(`${player.name} is at a checkpoint. Safe!`);
         await this.delay(1500);
         break;
@@ -577,6 +713,7 @@ export class BoardScene extends Phaser.Scene {
     if (newMilestones.length > 0) {
       for (const m of newMilestones) {
         // Milestone celebration!
+        this.soundManager.play('milestone-unlock', { volume: 0.7 });
         this.flashOverlay(0xC4A35A, 0.3, 500);
         this.spawnParticles(960, 400, 0xC4A35A, 20);
         this.spawnParticles(760, 300, 0xE53E3E, 10);
@@ -650,7 +787,11 @@ export class BoardScene extends Phaser.Scene {
         player.cursoRemaining--;
       }
 
+      this.soundManager.play('coin-collect', { volume: 0.5 });
       const streakMsg = multiplier > 1 ? ` (${multiplier}x streak!)` : '';
+      if (multiplier > 1) {
+        this.soundManager.play('streak-bonus', { volume: 0.6 });
+      }
       this.flashOverlay(0x38A169, 0.15, 300);
       this.showMessage(`Correct! +${earnedSP} ${challenge.category} SP, +\u20AC${earnedEuros}${streakMsg}`);
     } else {
@@ -787,11 +928,11 @@ export class BoardScene extends Phaser.Scene {
       Math.abs(p.position - player.position) < Math.abs(closest.position - player.position) ? p : closest
     );
 
-    this.showMessage(`Encounter! ${player.name} challenges ${opponent.name} to a duel!`);
-    await this.delay(2000);
+    await this.showVsPopup(player, opponent);
 
-    const challenge = this.challengeEngine.getChallenge(level);
-    if (!challenge) {
+    // Each player gets a different question (hotseat — same question would be unfair)
+    const challenge1 = this.challengeEngine.getChallenge(level);
+    if (!challenge1) {
       this.showMessage('No challenge available for duel.');
       await this.delay(1500);
       return;
@@ -799,28 +940,42 @@ export class BoardScene extends Phaser.Scene {
 
     this.showMessage(`${player.name}'s turn to answer...`);
     await this.delay(1000);
-    const result1 = await this.showChallengeUI(player, challenge);
+    const result1 = await this.showChallengeUI(player, challenge1);
 
-    this.showMessage(`${opponent.name}'s turn to answer the same question...`);
+    const challenge2 = this.challengeEngine.getChallenge(level);
+    if (!challenge2) {
+      this.showMessage('No second challenge available for duel.');
+      await this.delay(1500);
+      return;
+    }
+
+    this.showMessage(`${opponent.name}'s turn to answer...`);
     await this.delay(1000);
-    const result2 = await this.showChallengeUI(opponent, challenge);
+    const result2 = await this.showChallengeUI(opponent, challenge2);
+
+    if (result1.correct && result2.correct) {
+      const drawBonus = 100;
+      this.playerManager.updateEuros(playerId, drawBonus);
+      this.playerManager.updateEuros(opponent.id, drawBonus);
+      this.showMessage(`Draw! Both answered correctly. ${player.name} and ${opponent.name} each receive +\u20AC${drawBonus}.`);
+      this.updateHUD();
+      await this.delay(1500);
+      return;
+    } else if (!result1.correct && !result2.correct) {
+      this.showMessage('Both players got it wrong! No winner.');
+      await this.delay(1500);
+      return;
+    }
 
     let winnerId: number;
     let loserId: number;
 
-    if (result1.correct && !result2.correct) {
-      winnerId = playerId;
-      loserId = opponent.id;
-    } else if (!result1.correct && result2.correct) {
-      winnerId = opponent.id;
-      loserId = playerId;
-    } else if (result1.correct && result2.correct) {
+    if (result1.correct) {
       winnerId = playerId;
       loserId = opponent.id;
     } else {
-      this.showMessage('Both players got it wrong! No winner.');
-      await this.delay(1500);
-      return;
+      winnerId = opponent.id;
+      loserId = playerId;
     }
 
     const winner = this.playerManager.getPlayer(winnerId);
@@ -834,6 +989,119 @@ export class BoardScene extends Phaser.Scene {
     this.showMessage(`${winner.name} wins the duel! +\u20AC${betAmount} from ${loser.name}.`);
     this.updateHUD();
     await this.delay(1500);
+  }
+
+  private async showVsPopup(player: PlayerState, opponent: PlayerState): Promise<void> {
+    const cx = GAME_WIDTH / 2;
+    const cy = GAME_HEIGHT / 2;
+    const elements: Phaser.GameObjects.GameObject[] = [];
+
+    // Dim overlay
+    const dimBg = this.add.rectangle(cx, cy, GAME_WIDTH, GAME_HEIGHT, 0x000000, 0.8);
+    this.overlayContainer.add(dimBg);
+    elements.push(dimBg);
+
+    // VS sprite in the center — starts at scale 0
+    const vsSprite = this.add.image(cx, cy, 'vs').setOrigin(0.5).setScale(0);
+    this.overlayContainer.add(vsSprite);
+    elements.push(vsSprite);
+
+    // Player name (left of VS) — starts slightly further out, drifts inward
+    const playerColor = '#' + player.color.toString(16).padStart(6, '0');
+    const playerName = this.add.text(cx - 380, cy, player.name, {
+      fontSize: '52px',
+      color: playerColor,
+      fontFamily: FONT_TITLE,
+      fontStyle: 'bold',
+      stroke: '#000',
+      strokeThickness: 4,
+    }).setOrigin(1, 0.5).setAlpha(0);
+    this.overlayContainer.add(playerName);
+    elements.push(playerName);
+
+    // Opponent name (right of VS) — starts slightly further out, drifts inward
+    const opponentColor = '#' + opponent.color.toString(16).padStart(6, '0');
+    const opponentName = this.add.text(cx + 380, cy, opponent.name, {
+      fontSize: '52px',
+      color: opponentColor,
+      fontFamily: FONT_TITLE,
+      fontStyle: 'bold',
+      stroke: '#000',
+      strokeThickness: 4,
+    }).setOrigin(0, 0.5).setAlpha(0);
+    this.overlayContainer.add(opponentName);
+    elements.push(opponentName);
+
+    // "DUEL!" subtitle below VS sprite
+    const duelText = this.add.text(cx, cy + 200, 'DUEL!', {
+      fontSize: '32px',
+      color: '#c4a35a',
+      fontFamily: FONT_TITLE,
+      fontStyle: 'bold',
+      stroke: '#000',
+      strokeThickness: 2,
+    }).setOrigin(0.5).setAlpha(0);
+    this.overlayContainer.add(duelText);
+    elements.push(duelText);
+
+    // All animations start simultaneously
+    // Names fade in and slowly drift inward
+    this.tweens.add({
+      targets: playerName,
+      alpha: 1,
+      duration: 600,
+      ease: 'Quad.easeOut',
+    });
+    this.tweens.add({
+      targets: playerName,
+      x: cx - 310,
+      duration: 2800,
+      ease: 'Sine.easeInOut',
+    });
+
+    this.tweens.add({
+      targets: opponentName,
+      alpha: 1,
+      duration: 600,
+      ease: 'Quad.easeOut',
+    });
+    this.tweens.add({
+      targets: opponentName,
+      x: cx + 310,
+      duration: 2800,
+      ease: 'Sine.easeInOut',
+    });
+
+    // VS sprite scales up with bounce
+    this.tweens.add({
+      targets: vsSprite,
+      scaleX: 0.8, scaleY: 0.8,
+      duration: 500,
+      ease: 'Back.easeOut',
+    });
+
+    // DUEL! text fades in
+    this.tweens.add({
+      targets: duelText,
+      alpha: 1,
+      duration: 600,
+      ease: 'Quad.easeOut',
+    });
+
+    // Hold until drift completes then fade out
+    await this.delay(2800);
+
+    this.tweens.add({
+      targets: elements,
+      alpha: 0,
+      duration: 400,
+      ease: 'Quad.easeIn',
+      onComplete: () => {
+        elements.forEach(el => el.destroy());
+      },
+    });
+
+    await this.delay(400);
   }
 
   private async handleShortcut(playerId: number, level: LanguageLevel): Promise<void> {
@@ -855,6 +1123,7 @@ export class BoardScene extends Phaser.Scene {
     if (result.correct) {
       this.streakTracker.recordCorrect(playerId);
       const dest = this.boardManager.calculateDestination(player.position, 4);
+      this.soundManager.play('shortcut-whoosh', { volume: 0.6 });
       this.flashOverlay(0x26A1E0, 0.2, 400);
       this.showMessage(`Correct! Skipping ahead 4 tiles!`);
       await this.delay(800);
@@ -937,6 +1206,7 @@ export class BoardScene extends Phaser.Scene {
           fontSize: FONTS.body,
           radius: 12,
           onClick: async () => {
+            this.soundManager.play('branch-choice', { volume: 0.5 });
             player.chosenRegion = region;
             this.isOverlayOpen = false;
             overlay.forEach(c => c.destroy());
@@ -985,6 +1255,7 @@ export class BoardScene extends Phaser.Scene {
     }
 
     if (score >= 7) {
+      this.soundManager.play('victory-fanfare', { volume: 0.8 });
       this.flashOverlay(0xC4A35A, 0.4, 800);
       this.cameraShake(0.005, 500);
       this.spawnParticles(960, 400, 0xC4A35A, 24);
@@ -1024,6 +1295,8 @@ export class BoardScene extends Phaser.Scene {
       let resolved = false;
       let timeoutCall: Phaser.Time.TimerEvent | null = null;
       this.isOverlayOpen = true;
+
+      this.soundManager.play('challenge-appear', { volume: 0.5 });
 
       // Backdrop
       const bg = this.add.rectangle(width / 2, height / 2, width, height, 0x000000, UI_COLORS.overlayAlpha)
@@ -1068,6 +1341,7 @@ export class BoardScene extends Phaser.Scene {
       }).setOrigin(0.5).setScrollFactor(0).setDepth(152);
       addOvl(timerText);
 
+      let tickPlayed = false;
       const timerEvent = this.time.addEvent({
         delay: 1000,
         repeat: timeLeft - 1,
@@ -1075,6 +1349,10 @@ export class BoardScene extends Phaser.Scene {
           timeLeft--;
           timerText.setText(`${timeLeft}s`);
           if (timeLeft <= 5) timerText.setColor('#ff0000');
+          if (timeLeft === 3 && !tickPlayed) {
+            tickPlayed = true;
+            this.soundManager.play('timer-tick', { volume: 0.4 });
+          }
         },
       });
 
@@ -1105,6 +1383,9 @@ export class BoardScene extends Phaser.Scene {
         if (timeoutCall) timeoutCall.remove();
         timerText.setText(isCorrect ? 'Correct!' : 'Wrong');
         timerText.setColor(isCorrect ? '#38a169' : '#e53e3e');
+
+        // Audio feedback
+        this.soundManager.play(isCorrect ? 'correct' : 'incorrect', { volume: 0.6 });
 
         // Visual feedback effects
         if (isCorrect) {
@@ -1305,6 +1586,16 @@ export class BoardScene extends Phaser.Scene {
 
       const items = Object.values(ITEMS);
       const startY = height / 2 - CARD.marketHeight / 2 + 100;
+      const rowLeft = width / 2 - 420;
+
+      const itemRows: Array<{
+        item: ItemData;
+        y: number;
+        rowGfx: Phaser.GameObjects.Graphics;
+        nameStr: Phaser.GameObjects.Text;
+        descStr: Phaser.GameObjects.Text;
+        hitZone: Phaser.GameObjects.Rectangle | null;
+      }> = [];
 
       items.forEach((item, idx) => {
         const y = startY + idx * 55;
@@ -1312,7 +1603,6 @@ export class BoardScene extends Phaser.Scene {
 
         // Item row as mini-card
         const rowGfx = this.add.graphics().setScrollFactor(0).setDepth(152);
-        const rowLeft = width / 2 - 420;
         rowGfx.fillStyle(canBuy ? 0x2D4A2D : 0x333333, 0.8);
         rowGfx.fillRoundedRect(rowLeft, y - 18, 840, 44, 8);
         if (canBuy) {
@@ -1336,8 +1626,10 @@ export class BoardScene extends Phaser.Scene {
         }).setOrigin(0, 0.5).setScrollFactor(0).setDepth(153);
         addOvl(descStr);
 
+        let hitZone: Phaser.GameObjects.Rectangle | null = null;
+
         if (canBuy) {
-          const hitZone = this.add.rectangle(width / 2, y, 840, 44).setAlpha(0.001)
+          hitZone = this.add.rectangle(width / 2, y, 840, 44).setAlpha(0.001)
             .setScrollFactor(0).setDepth(154).setInteractive({ useHandCursor: true });
           addOvl(hitZone);
 
@@ -1356,26 +1648,34 @@ export class BoardScene extends Phaser.Scene {
             rowGfx.strokeRoundedRect(rowLeft, y - 18, 840, 44, 8);
           });
           hitZone.on('pointerdown', () => {
-            const result = this.inventoryManager.buyItem(player, item.type, this.playerManager);
-            if (result) {
-              title.setText(`Mercado \u2014 \u20AC${player.euros} available`);
-              hitZone.disableInteractive();
-              rowGfx.clear();
-              rowGfx.fillStyle(0x333333, 0.6);
-              rowGfx.fillRoundedRect(rowLeft, y - 18, 840, 44, 8);
-              nameStr.setColor('#666');
-              descStr.setColor('#555');
+            if (!this.playerManager.canAfford(player.id, item.cost)) return;
+            this.soundManager.play('purchase', { volume: 0.5 });
+            this.inventoryManager.buyItem(player, item.type, this.playerManager);
+            title.setText(`Mercado \u2014 \u20AC${player.euros} available`);
 
-              if (item.type === 'guitarra') {
-                this.playerManager.updateSkill(player.id, 'cultura', 5);
-              } else if (item.type === 'livro_gramatica') {
-                this.playerManager.updateSkill(player.id, 'gramatica', 5);
-              } else if (item.type === 'curso_intensivo') {
-                player.cursoRemaining = 5;
-              }
+            if (item.type === 'guitarra') {
+              this.playerManager.updateSkill(player.id, 'cultura', 5);
+            } else if (item.type === 'livro_gramatica') {
+              this.playerManager.updateSkill(player.id, 'gramatica', 5);
+            } else if (item.type === 'curso_intensivo') {
+              player.cursoRemaining = 5;
             }
+
+            // Re-check affordability for all items (including the one just bought)
+            itemRows.forEach(row => {
+              if (!this.playerManager.canAfford(player.id, row.item.cost)) {
+                row.hitZone?.disableInteractive();
+                row.rowGfx.clear();
+                row.rowGfx.fillStyle(0x333333, 0.8);
+                row.rowGfx.fillRoundedRect(rowLeft, row.y - 18, 840, 44, 8);
+                row.nameStr.setColor('#666');
+                row.descStr.setColor('#555');
+              }
+            });
           });
         }
+
+        itemRows.push({ item, y, rowGfx, nameStr, descStr, hitZone });
       });
 
       // Housing upgrade section
@@ -1408,6 +1708,7 @@ export class BoardScene extends Phaser.Scene {
           color: canUpgrade ? UI_COLORS.buttonPrimary : 0x333333,
           hoverColor: canUpgrade ? UI_COLORS.buttonPrimaryHover : 0x333333,
           onClick: canUpgrade ? () => {
+            this.soundManager.play('purchase', { volume: 0.5 });
             this.playerManager.updateEuros(player.id, -h.cost);
             this.playerManager.setHousing(player.id, h.key);
             title.setText(`Mercado \u2014 \u20AC${player.euros} available`);
@@ -1523,6 +1824,7 @@ export class BoardScene extends Phaser.Scene {
           onClick: () => {
             if (otherPlayers.length > 0) {
               const targetId = otherPlayers[0].id;
+              this.soundManager.play('sabotage', { volume: 0.6 });
               this.inventoryManager.useSabotageCard(player, cardType, this.playerManager, targetId);
               overlay.forEach(o => o.destroy());
               this.isOverlayOpen = false;
@@ -1678,8 +1980,11 @@ export class BoardScene extends Phaser.Scene {
 
     this.isProcessingTurn = false;
     this.rollButtonContainer.setVisible(true);
-    this.diceText.setText('');
+    this.diceSprite.setTexture('die1');
+    this.diceSprite.setScale(0.7);
     this.updateHUD();
+    this.pulseRollButton();
+    this.soundManager.play('turn-start', { volume: 0.4 });
 
     // HUD flash on turn change
     const currentPlayer = this.playerManager.getPlayer(this.turnManager.getCurrentPlayerId());
@@ -1693,13 +1998,13 @@ export class BoardScene extends Phaser.Scene {
       onComplete: () => hudFlash.destroy(),
     });
 
-    // Player name slide-in
-    this.currentPlayerText.setAlpha(0).setX(5);
+    // Player name fade-in
+    this.currentPlayerText.setAlpha(0);
     this.tweens.add({
       targets: this.currentPlayerText,
-      alpha: 1, x: 25,
+      alpha: 1,
       duration: 400,
-      ease: 'Back.easeOut',
+      ease: 'Quad.easeOut',
     });
 
     this.showMessage(`${this.getCurrentPlayerName()}'s turn! Click "Roll Dice" to begin.`);
@@ -1774,7 +2079,8 @@ export class BoardScene extends Phaser.Scene {
     for (let act = 1; act <= 5; act++) {
       const actInfo = ACT_NAMES[act as ActNumber];
       const row = actRows[act];
-      const y = BOARD_OFFSET_Y + row * (TILE_SIZE + TILE_GAP) - 30;
+      // Position above the top edge of the tile row (tile center - half tile - gap for label)
+      const y = BOARD_OFFSET_Y + row * (TILE_SIZE + TILE_GAP) - TILE_SIZE / 2 - 22;
       const label = this.add.text(BOARD_OFFSET_X - 5, y, `Act ${act}: ${actInfo.pt} (${actInfo.level})`, {
         fontSize: FONTS.actLabel,
         color: '#c4a35a',
@@ -1864,25 +2170,26 @@ export class BoardScene extends Phaser.Scene {
   private async animateDiceRoll(finalValue: number): Promise<void> {
     const frames = 10;
     const baseDelay = 50;
-    this.diceText.setScale(1);
+    this.diceSprite.setVisible(true);
+    this.diceSprite.setScale(1.0);
 
     for (let i = 0; i < frames; i++) {
-      const fakeNum = Phaser.Math.Between(1, 6);
-      this.diceText.setText(String(fakeNum));
-      // Slight jitter
-      this.diceText.setAngle(Phaser.Math.Between(-8, 8));
+      const fakeValue = Phaser.Math.Between(1, 6);
+      this.diceSprite.setTexture(`die${fakeValue}`);
+      this.diceSprite.setAngle(Phaser.Math.Between(-8, 8));
       await this.delay(baseDelay + i * 12);
     }
 
-    // Final number with bounce
-    this.diceText.setText(String(finalValue));
-    this.diceText.setAngle(0);
+    // Final value with bounce
+    this.diceSprite.setTexture(`die${finalValue}`);
+    this.diceSprite.setAngle(0);
     this.tweens.add({
-      targets: this.diceText,
-      scaleX: 1.6, scaleY: 1.6,
+      targets: this.diceSprite,
+      scaleX: 1.3, scaleY: 1.3,
       duration: 120,
       yoyo: true,
       ease: 'Back.easeOut',
+      onComplete: () => this.diceSprite.setScale(1.0),
     });
   }
 

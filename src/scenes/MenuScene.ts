@@ -3,6 +3,7 @@ import { COLORS, PLAYER_COLORS, GameConfig } from '@/types';
 import { FONTS, FONT_TITLE, FONT_BODY, UI_COLORS } from '@/ui/theme';
 import { drawAzulejoBorder } from '@/ui/azulejo';
 import { createButton } from '@/ui/button';
+import { SoundManager } from '@/systems/SoundManager';
 
 export class MenuScene extends Phaser.Scene {
   private playerCount = 2;
@@ -10,6 +11,7 @@ export class MenuScene extends Phaser.Scene {
   private nameTexts: Phaser.GameObjects.Text[] = [];
   private countText!: Phaser.GameObjects.Text;
   private dotGraphics: Phaser.GameObjects.Arc[] = [];
+  private soundManager!: SoundManager;
 
   constructor() {
     super({ key: 'MenuScene' });
@@ -18,6 +20,10 @@ export class MenuScene extends Phaser.Scene {
   create(): void {
     const { width, height } = this.cameras.main;
     this.cameras.main.setBackgroundColor(COLORS.warmBg);
+
+    // Sound
+    this.soundManager = new SoundManager(this);
+    this.soundManager.playLoop('bg-music-menu', { volume: 0.4 });
 
     // Azulejo border
     drawAzulejoBorder(this, width, height);
@@ -214,12 +220,17 @@ export class MenuScene extends Phaser.Scene {
     const input = document.getElementById('challenge-input') as HTMLInputElement;
     if (input) input.style.display = 'none';
 
+    // Fade out menu music before transitioning
+    this.soundManager.fadeOut('bg-music-menu', 1200);
+
     const config: GameConfig = {
       playerCount: this.playerCount,
       playerNames: this.playerNames.slice(0, this.playerCount),
       playerColors: PLAYER_COLORS.slice(0, this.playerCount),
     };
 
-    this.scene.start('BoardScene', { gameConfig: config });
+    this.time.delayedCall(1200, () => {
+      this.scene.start('BoardScene', { gameConfig: config });
+    });
   }
 }

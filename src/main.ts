@@ -28,4 +28,4 @@ const config: Phaser.Types.Core.GameConfig = {
 // Prevent throttling in background tabs
 (config as Record<string, unknown>).pauseOnBlur = false;
 
-new Phaser.Game(config);
+(window as unknown as Record<string, unknown>).game = new Phaser.Game(config);

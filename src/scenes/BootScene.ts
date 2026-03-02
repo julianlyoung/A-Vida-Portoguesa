@@ -2,10 +2,27 @@ import Phaser from 'phaser';
 import { COLORS } from '@/types';
 import { FONTS, FONT_TITLE, FONT_BODY, UI_COLORS } from '@/ui/theme';
 import { drawAzulejoBorder } from '@/ui/azulejo';
+import { SoundManager } from '@/systems/SoundManager';
 
 export class BootScene extends Phaser.Scene {
   constructor() {
     super({ key: 'BootScene' });
+  }
+
+  preload(): void {
+    SoundManager.preload(this);
+    this.load.image('vs', 'sprites/vs_transparent.png');
+
+    // Kenney dice (white, 64x64 each)
+    for (let i = 1; i <= 6; i++) {
+      this.load.image(`die${i}`, `sprites/dice/die${i}.png`);
+    }
+
+    // Kenney meeple tokens per player color
+    const pieceColors = ['red', 'blue', 'green', 'yellow', 'purple', 'orange'];
+    for (const color of pieceColors) {
+      this.load.image(`piece-${color}`, `sprites/pieces/${color}.png`);
+    }
   }
 
   create(): void {

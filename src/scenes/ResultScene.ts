@@ -3,6 +3,7 @@ import { COLORS, HOUSING_DATA, PlayerState } from '@/types';
 import { FONTS, FONT_TITLE, FONT_BODY, UI_COLORS } from '@/ui/theme';
 import { drawAzulejoBorder } from '@/ui/azulejo';
 import { createButton } from '@/ui/button';
+import { SoundManager } from '@/systems/SoundManager';
 
 interface ResultData {
   winner: PlayerState;
@@ -27,6 +28,10 @@ export class ResultScene extends Phaser.Scene {
 
     // Azulejo border
     drawAzulejoBorder(this, width, height);
+
+    // Victory sound
+    const soundManager = new SoundManager(this);
+    soundManager.play('victory-fanfare', { volume: 0.8 });
 
     // Confetti
     this.spawnConfetti(width, height);
