@@ -1,0 +1,21 @@
+{
+  "name": "a-vida-portuguesa",
+  "version": "1.0.0",
+  "description": "A competitive language learning board game for 2-6 players",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "keywords": ["phaser", "board-game", "portuguese", "language-learning"],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "phaser": "^3.90.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^7.3.1"
+  }
+}
